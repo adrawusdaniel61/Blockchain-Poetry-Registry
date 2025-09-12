@@ -3,6 +3,9 @@
 (define-constant ERR_UNAUTHORIZED u102)
 (define-constant ERR_INVALID_INPUT u103)
 
+(define-constant ERR_INVALID_PARENT_POEM u104)
+(define-constant ERR_SELF_REFERENCE u105)
+
 (define-data-var poem-counter uint u0)
 (define-data-var contract-owner principal tx-sender)
 
@@ -198,4 +201,96 @@
 
 (define-read-only (get-poem-count)
   (ok (var-get poem-counter))
+)
+
+
+(define-map poem-collaborations
+  {poem-id: uint}
+  {
+    parent-poem-id: (optional uint),
+    response-count: uint,
+    chain-depth: uint
+  }
+)
+
+(define-map poem-responses
+  {parent-id: uint}
+  {response-ids: (list 50 uint)}
+)
+
+(define-public (submit-response-poem 
+  (title (string-ascii 100)) 
+  (content (string-utf8 1000))
+  (parent-poem-id uint))
+  (let
+    (
+      (new-poem-id (+ (var-get poem-counter) u1))
+      (current-block stacks-block-height)
+      (timestamp (unwrap-panic (get-stacks-block-info? time current-block)))
+      (parent-poem (unwrap! (map-get? poems {poem-id: parent-poem-id}) (err ERR_POEM_NOT_FOUND)))
+      (parent-collab (default-to {parent-poem-id: none, response-count: u0, chain-depth: u0} 
+                      (map-get? poem-collaborations {poem-id: parent-poem-id})))
+    )
+    (asserts! (is-valid-string title) (err ERR_INVALID_INPUT))
+    (asserts! (is-valid-content content) (err ERR_INVALID_INPUT))
+    (asserts! (not (is-eq (get author parent-poem) tx-sender)) (err ERR_SELF_REFERENCE))
+    
+    (map-set poems
+      {poem-id: new-poem-id}
+      {
+        title: title,
+        content: content,
+        author: tx-sender,
+        timestamp: timestamp,
+        block-height: current-block
+      }
+    )
+    
+    (map-set poem-metadata
+      {poem-id: new-poem-id}
+      {likes: u0, views: u0, featured: false}
+    )
+    
+    (map-set poem-collaborations
+      {poem-id: new-poem-id}
+      {
+        parent-poem-id: (some parent-poem-id),
+        response-count: u0,
+        chain-depth: (+ (get chain-depth parent-collab) u1)
+      }
+    )
+    
+    (map-set poem-collaborations
+      {poem-id: parent-poem-id}
+      (merge parent-collab {response-count: (+ (get response-count parent-collab) u1)})
+    )
+    
+    (let
+      ((current-responses (default-to {response-ids: (list)} 
+                          (map-get? poem-responses {parent-id: parent-poem-id})))
+       (updated-responses (unwrap-panic (as-max-len? 
+                          (append (get response-ids current-responses) new-poem-id) u50))))
+      (map-set poem-responses
+        {parent-id: parent-poem-id}
+        {response-ids: updated-responses}
+      )
+    )
+    
+    (let
+      ((current-poems (get poem-ids (get-author-poems tx-sender)))
+       (updated-poems (unwrap-panic (as-max-len? (append current-poems new-poem-id) u100))))
+      (map-set author-poems {author: tx-sender} {poem-ids: updated-poems})
+    )
+    
+    (var-set poem-counter new-poem-id)
+    (ok new-poem-id)
+  )
+)
+
+(define-read-only (get-poem-collaboration (poem-id uint))
+  (ok (map-get? poem-collaborations {poem-id: poem-id}))
+)
+
+(define-read-only (get-poem-responses (parent-id uint))
+  (ok (default-to {response-ids: (list)} (map-get? poem-responses {parent-id: parent-id})))
 )
