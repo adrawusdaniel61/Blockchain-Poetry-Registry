@@ -6,6 +6,12 @@
 (define-constant ERR_INVALID_PARENT_POEM u104)
 (define-constant ERR_SELF_REFERENCE u105)
 
+(define-constant ERR_COLLECTION_NOT_FOUND u106)
+(define-constant ERR_COLLECTION_LIMIT u107)
+(define-constant ERR_DUPLICATE_POEM_IN_COLLECTION u108)
+
+(define-data-var collection-counter uint u0)
+
 (define-data-var poem-counter uint u0)
 (define-data-var contract-owner principal tx-sender)
 
@@ -293,4 +299,116 @@
 
 (define-read-only (get-poem-responses (parent-id uint))
   (ok (default-to {response-ids: (list)} (map-get? poem-responses {parent-id: parent-id})))
+)
+
+(define-map collections
+  {collection-id: uint}
+  {
+    name: (string-ascii 100),
+    description: (string-utf8 500),
+    creator: principal,
+    timestamp: uint,
+    poem-count: uint
+  }
+)
+
+(define-map collection-poems
+  {collection-id: uint}
+  {poem-ids: (list 30 uint)}
+)
+
+(define-map author-collections
+  {author: principal}
+  {collection-ids: (list 20 uint)}
+)
+
+(define-public (create-collection (name (string-ascii 100)) (description (string-utf8 500)))
+  (let
+    (
+      (new-collection-id (+ (var-get collection-counter) u1))
+      (current-block stacks-block-height)
+      (timestamp (unwrap-panic (get-stacks-block-info? time current-block)))
+    )
+    (asserts! (is-valid-string name) (err ERR_INVALID_INPUT))
+    
+    (map-set collections
+      {collection-id: new-collection-id}
+      {
+        name: name,
+        description: description,
+        creator: tx-sender,
+        timestamp: timestamp,
+        poem-count: u0
+      }
+    )
+    
+    (map-set collection-poems
+      {collection-id: new-collection-id}
+      {poem-ids: (list)}
+    )
+    
+    (let
+      (
+        (current-collections (default-to {collection-ids: (list)} 
+                             (map-get? author-collections {author: tx-sender})))
+        (updated-collections (unwrap! (as-max-len? 
+                             (append (get collection-ids current-collections) new-collection-id) u20)
+                             (err ERR_COLLECTION_LIMIT)))
+      )
+      (map-set author-collections
+        {author: tx-sender}
+        {collection-ids: updated-collections}
+      )
+    )
+    
+    (var-set collection-counter new-collection-id)
+    (ok new-collection-id)
+  )
+)
+
+(define-public (add-poem-to-collection (collection-id uint) (poem-id uint))
+  (let
+    (
+      (collection (unwrap! (map-get? collections {collection-id: collection-id}) 
+                  (err ERR_COLLECTION_NOT_FOUND)))
+      (poem (unwrap! (map-get? poems {poem-id: poem-id}) (err ERR_POEM_NOT_FOUND)))
+      (collection-poem-list (default-to {poem-ids: (list)} 
+                            (map-get? collection-poems {collection-id: collection-id})))
+    )
+    (asserts! (is-eq (get creator collection) tx-sender) (err ERR_UNAUTHORIZED))
+    (asserts! (is-none (index-of (get poem-ids collection-poem-list) poem-id)) 
+             (err ERR_DUPLICATE_POEM_IN_COLLECTION))
+    
+    (let
+      ((updated-poem-list (unwrap! (as-max-len? 
+                          (append (get poem-ids collection-poem-list) poem-id) u30)
+                          (err ERR_COLLECTION_LIMIT))))
+      (map-set collection-poems
+        {collection-id: collection-id}
+        {poem-ids: updated-poem-list}
+      )
+      
+      (map-set collections
+        {collection-id: collection-id}
+        (merge collection {poem-count: (+ (get poem-count collection) u1)})
+      )
+      (ok true)
+    )
+  )
+)
+
+(define-read-only (get-collection (collection-id uint))
+  (ok (map-get? collections {collection-id: collection-id}))
+)
+
+(define-read-only (get-collection-poems (collection-id uint))
+  (ok (default-to {poem-ids: (list)} (map-get? collection-poems {collection-id: collection-id})))
+)
+
+(define-read-only (get-author-collections (author principal))
+  (ok (default-to {collection-ids: (list)} (map-get? author-collections {author: author})))
+)
+
+(define-read-only (get-total-collections)
+  (ok (var-get collection-counter))
 )
