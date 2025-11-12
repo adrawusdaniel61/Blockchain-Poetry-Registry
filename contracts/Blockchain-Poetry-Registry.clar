@@ -412,3 +412,69 @@
 (define-read-only (get-total-collections)
   (ok (var-get collection-counter))
 )
+
+
+(define-constant ERR_INVALID_TIP_AMOUNT u109)
+
+(define-map poem-tips
+  {poem-id: uint}
+  {
+    total-tips: uint,
+    tip-count: uint,
+    top-tipper: (optional principal),
+    top-tip-amount: uint
+  }
+)
+
+(define-map author-earnings
+  {author: principal}
+  {total-earned: uint}
+)
+
+(define-public (tip-poem (poem-id uint) (amount uint))
+  (let
+    (
+      (poem (unwrap! (map-get? poems {poem-id: poem-id}) (err ERR_POEM_NOT_FOUND)))
+      (poem-author (get author poem))
+      (current-tips (default-to 
+        {total-tips: u0, tip-count: u0, top-tipper: none, top-tip-amount: u0}
+        (map-get? poem-tips {poem-id: poem-id})))
+      (current-earnings (default-to {total-earned: u0} 
+        (map-get? author-earnings {author: poem-author})))
+    )
+    (asserts! (> amount u0) (err ERR_INVALID_TIP_AMOUNT))
+    (asserts! (not (is-eq tx-sender poem-author)) (err ERR_SELF_REFERENCE))
+    
+    (try! (stx-transfer? amount tx-sender poem-author))
+    
+    (map-set poem-tips
+      {poem-id: poem-id}
+      {
+        total-tips: (+ (get total-tips current-tips) amount),
+        tip-count: (+ (get tip-count current-tips) u1),
+        top-tipper: (if (> amount (get top-tip-amount current-tips)) 
+                      (some tx-sender) 
+                      (get top-tipper current-tips)),
+        top-tip-amount: (if (> amount (get top-tip-amount current-tips)) 
+                          amount 
+                          (get top-tip-amount current-tips))
+      }
+    )
+    
+    (map-set author-earnings
+      {author: poem-author}
+      {total-earned: (+ (get total-earned current-earnings) amount)}
+    )
+    
+    (ok amount)
+  )
+)
+
+(define-read-only (get-poem-tips (poem-id uint))
+  (ok (default-to {total-tips: u0, tip-count: u0, top-tipper: none, top-tip-amount: u0}
+      (map-get? poem-tips {poem-id: poem-id})))
+)
+
+(define-read-only (get-author-earnings (author principal))
+  (ok (default-to {total-earned: u0} (map-get? author-earnings {author: author})))
+)
